@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<beans:beans xmlns="http://www.springframework.org/schema/integration"
+             xmlns:beans="http://www.springframework.org/schema/beans"
+             xmlns:file="http://www.springframework.org/schema/integration/file"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xsi:schemaLocation="
+                http://www.springframework.org/schema/beans https://www.springframework.org/schema/beans/spring-beans.xsd
+                http://www.springframework.org/schema/integration https://www.springframework.org/schema/integration/spring-integration.xsd
+                http://www.springframework.org/schema/integration/file https://www.springframework.org/schema/integration/file/spring-integration-file.xsd">
+
+    <channel id="xmlInboundChannel"/>
+    <channel id="xmlMetadataEnrichChannel"/>
+    <channel id="xmlRouteHeaderChannel"/>
+    <channel id="xmlAuditChannel"/>
+    <channel id="xmlRoutingChannel"/>
+    <channel id="xmlTxtChannel"/>
+    <channel id="xmlLargeChannel"/>
+    <channel id="xmlOtherChannel"/>
+
+    <file:inbound-channel-adapter id="xmlFileInboundAdapter"
+                                  channel="xmlInboundChannel"
+                                  directory="${app.file-transfer.source-dir}"
+                                  auto-create-directory="true"
+                                  prevent-duplicates="true">
+        <poller fixed-delay="${app.file-transfer.poller-fixed-delay-ms}"/>
+    </file:inbound-channel-adapter>
+
+    <transformer input-channel="xmlInboundChannel"
+                 output-channel="xmlMetadataEnrichChannel"
+                 ref="fileTransferSupport"
+                 method="addTimestampedFilenameFromFile"/>
+
+    <enricher input-channel="xmlMetadataEnrichChannel" output-channel="xmlRouteHeaderChannel">
+        <header name="originalFilename" expression="payload.name"/>
+        <header name="fileSize" expression="payload.length()"/>
+        <header name="ingestionTimestamp" expression="T(java.time.Instant).now().toString()"/>
+    </enricher>
+
+    <header-enricher input-channel="xmlRouteHeaderChannel" output-channel="xmlAuditChannel">
+        <header name="routeExtension"
+                expression="payload.name.contains('.') ? payload.name.substring(payload.name.lastIndexOf('.') + 1).toLowerCase() : 'none'"/>
+        <header name="routeKey" expression="@fileTransferSupport.routeKey(payload)"/>
+    </header-enricher>
+
+    <service-activator input-channel="xmlAuditChannel"
+                       output-channel="xmlRoutingChannel"
+                       ref="fileTransferSupport"
+                       method="audit"/>
+
+    <router input-channel="xmlRoutingChannel" expression="headers['routeKey']" default-output-channel="xmlOtherChannel">
+        <mapping value="TXT" channel="xmlTxtChannel"/>
+        <mapping value="LARGE" channel="xmlLargeChannel"/>
+        <mapping value="OTHER" channel="xmlOtherChannel"/>
+    </router>
+
+    <file:outbound-gateway id="xmlTxtOutboundGateway"
+                           request-channel="xmlTxtChannel"
+                           reply-channel="nullChannel"
+                           directory="${app.file-transfer.target-txt-dir}"
+                           auto-create-directory="true"
+                           mode="REPLACE"
+                           delete-source-files="false"/>
+
+    <file:outbound-gateway id="xmlLargeOutboundGateway"
+                           request-channel="xmlLargeChannel"
+                           reply-channel="nullChannel"
+                           directory="${app.file-transfer.target-large-dir}"
+                           auto-create-directory="true"
+                           mode="REPLACE"
+                           delete-source-files="false"/>
+
+    <file:outbound-gateway id="xmlOtherOutboundGateway"
+                           request-channel="xmlOtherChannel"
+                           reply-channel="nullChannel"
+                           directory="${app.file-transfer.target-other-dir}"
+                           auto-create-directory="true"
+                           mode="REPLACE"
+                           delete-source-files="false"/>
+
+</beans:beans>
+
+
